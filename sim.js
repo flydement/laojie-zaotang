@@ -5,9 +5,9 @@ var Sim = (function () {
   var PH_START = [300, 780, 1080]; // 分钟
   var PH_TICKS = [27, 24, 24];     // 每 tick 10 分钟
   var WD = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  var SEASON = { 10: 1.3, 11: 1.5, 12: 1.7, 1: 1.6, 2: 1.3, 3: 1.0, 4: 1.0, 5: 1.0, 6: 0.7, 7: 0.65, 8: 0.75, 9: 1.0 };
+  var SEASON = { 10: 1.05, 11: 1.15, 12: 1.25, 1: 1.25, 2: 0.98, 3: 0.62, 4: 0.6, 5: 0.6, 6: 0.47, 7: 0.45, 8: 0.5, 9: 0.66 };
   var REP_LV = [0, 80, 260, 650, 1300];
-  var REP_F = [0.75, 0.82, 0.9, 1.0, 1.1];
+  var REP_F = [0.8, 0.85, 0.9, 0.95, 1.0];
   var LV_NAME = ['', '井亭街老澡堂', '街坊浴室', '老城洗浴中心', '城市老字号浴场'];
   var TEAS = ['茉莉花茶', '大碗茶', '浓茶加姜片', '白开水', '红糖姜茶', '汽水', '自带茶叶'];
   var GROUPS = {
@@ -105,7 +105,7 @@ var Sim = (function () {
   // ---------- 新游戏 ----------
   function newGame(seed) {
     var S = {
-      v: 1, seed: (seed === undefined ? Date.now() : seed) | 0,
+      v: 2, appr: null, apprN: 0, tut: 0, seed: (seed === undefined ? Date.now() : seed) | 0,
       day: 0, phase: 0, tick: 0, mode: 'plan', // plan | run | close | summary | end
       money: 50000, rep: 0, served: 0, level: 1, upgrades: 0,
       temp: 38, target: 41, turb: 10, noDisinfect: false,
@@ -149,7 +149,7 @@ var Sim = (function () {
     if (S.fac.steam && (c.month >= 11 || c.month <= 2)) m *= 1.1;
     if (S.fac.brand) m *= 1.15;
     if (S.sweet >= S.day) m *= 1.05;
-    m += staffOn(S, ph).reduce(function (a, s) { return a + s.clients * 0.07; }, 0);
+    m += staffOn(S, ph).reduce(function (a, s) { return a + s.clients * 0.07 * (s.share ? 1.5 : 1); }, 0);
     return m;
   }
   function weights(ph) {
@@ -168,7 +168,7 @@ var Sim = (function () {
     if (c.month >= 11 || c.month <= 2) { if (r < 0.1) w = '寒潮'; else if (r < 0.25) w = '雨'; }
     else if (c.month >= 6 && c.month <= 8) { if (r < 0.2) w = '高温'; else if (r < 0.4) w = '雨'; }
     else if (r < 0.2) w = '雨';
-    S.weather = w; S.dayMult = 1; S.influencer = false; S.infoToday = 0;
+    S.boiler.limp = false; S.weather = w; S.dayMult = 1; S.influencer = false; S.infoToday = 0;
     S.matLaid = false; S.closed = false;
     S.energyBase = S.boiler.type === 'coal' ? rint(S, 180, 260) : rint(S, 320, 420);
     S.boilerman.off = rnd(S) < 0.04;
@@ -385,7 +385,7 @@ var Sim = (function () {
     // 能耗
     var season = (function () { var m = cal(S).month; return (m >= 11 || m <= 2) ? 1.3 : (m >= 6 && m <= 8) ? 0.8 : 1; })();
     var en = (S.energyBase * season * S.fuelMult * (0.7 + 0.3 * (S.target - 35) / 10) + (S.fac.steam ? 100 : 0)) / 75;
-    if (!(S.closed || S.day < S.closedUntil) || true) { S.led.energy += en; }
+    S.led.energy += (S.closed || S.day < S.closedUntil) ? en * 0.35 : en;
     // 浊度
     S.turb = Math.max(0, S.turb - 0.15);
     S.led.turbSum += S.turb; S.led.turbN++;
@@ -427,12 +427,13 @@ var Sim = (function () {
     if (S.ap > 0 && S.turb > 55 && S.filters > 0) act(S, 'filter');
     else if (S.ap >= 2 && S.turb > 75) act(S, 'water');
     var inh = S.cust.filter(function (c) { return c.reg; });
-    S.target = inh.length ? inh[0].pref : 41;
+    if (inh.length) S.target = inh[0].pref;
   }
 
   // ---------- 行动 ----------
   function act(S, name, arg) {
     var r = function (ok, msg) { return { ok: ok, msg: msg }; };
+    if (name === 'apprentice' || name === 'share') { if (S.mode !== 'plan') return r(false, '准备时段才能安排'); }
     var apCost = { filter: 1, water: 2, patrol: 1, mat: 1, cards: 1 }[name] || 0;
     if (apCost && S.ap < apCost) return r(false, '行动点不够');
     if (['filter', 'water', 'patrol', 'mat', 'cards'].indexOf(name) >= 0 && S.mode !== 'run' && S.mode !== 'plan') return r(false, '现在不能做');
@@ -491,6 +492,25 @@ var Sim = (function () {
         if (S.fac.mat) return r(false, '已有');
         if (S.money < 400) return r(false, '钱不够');
         money(S, -400); S.fac.mat = true; return r(true, '买了防滑垫(¥400),每天早上铺一次');
+      case 'apprentice':
+        var mt = staffById(S, arg);
+        if (S.appr) return r(false, '已经有一位学徒在带了');
+        if (!mt || !mt.hired || mt.gone || mt.appr || mt.art < 4) return r(false, '师傅手艺要 4 星以上才能收徒');
+        if (S.apprN >= 3) return r(false, '已经带出 3 个徒弟了');
+        if (S.money < 300) return r(false, '钱不够');
+        money(S, -300);
+        var AN = ['小马', '小贺', '阿杰'], ap = { id: 'ap' + S.apprN, name: AN[S.apprN], skill: mt.skill, art: 1, clients: 0, temper: '普通', base: 400, rate: 0.2, hired: true, appr: true, mentor: mt.id, born: S.day, stamina: 100, mood: 70, onDuty: [true, true, true], phServed: 0, acc: 0, off: false, gone: false };
+        if (mt.female) ap.female = 1; if (mt.only !== undefined) ap.only = mt.only; if (mt.force) ap.force = mt.force;
+        S.staff.push(ap); S.appr = ap.id; mt.mood = Math.min(100, mt.mood + 8);
+        log(S, mt.name + ' 收了徒弟 ' + ap.name + ',90 天后出师。', 'good'); return r(true, mt.name + ' 收 ' + ap.name + ' 为徒,签约费 ¥300,工资保底 ¥400');
+      case 'share':
+        var sh = staffById(S, arg);
+        if (!sh || !sh.hired || sh.gone || sh.appr || sh.share) return r(false, '不能入股');
+        if (sh.art < 4 || S.day < 60) return r(false, '手艺 4 星以上、开业满 60 天的老师傅才能入股');
+        if (S.staff.filter(function (x) { return x.share; }).length >= 2) return r(false, '最多两位师傅入股');
+        if (S.money < 5000) return r(false, '入股要先给师傅 ¥5,000 的股金');
+        money(S, -5000); sh.share = true; sh.mood = Math.max(sh.mood, 85); sh.base = Math.max(400, sh.base - 300);
+        log(S, sh.name + ' 入股了,以后拿 5% 日净利分红,不再被对门挖走。', 'good'); return r(true, sh.name + ' 入股:股金 ¥5,000,保底 -¥300,每日分红 5% 净利');
       case 'repair': // 抢修/事件之外无
         return r(false, '');
     }
@@ -545,6 +565,11 @@ var Sim = (function () {
     if (c.month === 4 && c.dom === 8) { spend(S, 300, 'other'); extra.push('锅炉年检 ¥300'); }
     if (S.influencer) { if (avg > 50) { S.rep = Math.max(0, S.rep - 25); extra.push('网红探店吐槽环境脏乱,口碑 -25'); } else { S.rep += 20; extra.push('网红探店好评,口碑 +20'); } }
     // 费用
+    var nsh = S.staff.filter(function (x) { return x.share && x.hired && !x.gone; }).length;
+    if (nsh) {
+      var prof = L.ticket + L.svc + L.tea - L.energy - L.comm - L.supply - L.other - 150;
+      if (prof > 0) { var dv = prof * 0.05 * nsh; spend(S, dv, 'other'); extra.push('股东分红 ¥' + Math.round(dv)); }
+    }
     var rev = L.ticket + L.svc + L.tea + L.card;
     var fixed = 60 + 40; // 老孙日薪 + 维修折旧
     var cost = L.energy + L.comm + L.supply + L.other + fixed + 50;
@@ -587,7 +612,7 @@ var Sim = (function () {
     var liab = S.cardUses * 9.9;
     S.fuelMult = 1;
     // 员工评估
-    S.staff.forEach(function (s) { if (s.hired && !s.gone && s.mood < 55) S.eventQueue.push({ id: 'staffAsk', d: { sid: s.id } }); });
+    S.staff.forEach(function (s) { if (s.hired && !s.gone && !s.share && !s.appr && s.mood < 55) S.eventQueue.push({ id: 'staffAsk', d: { sid: s.id } }); });
     S.eventQueue.push({ id: 'fuel', d: {} });
     return { rent: rent, wages: wages, liab: Math.round(liab) };
   }
@@ -605,6 +630,11 @@ var Sim = (function () {
       S.mode = 'end';
     }
   }
+  function migrate(S) {
+    if (!S.v || S.v < 2) { S.v = 2; S.appr = null; S.apprN = 0; if (S.tut === undefined) S.tut = 'done'; }
+    if (S.tut === undefined) S.tut = 'done';
+    return S;
+  }
   function keepPlaying(S) { if (S.mode === 'end' && S.flags.yearDone && S.ended !== '闭店休整' && S.ended !== '师傅留不住') { S.mode = 'summary'; S.flags.cont = 1; } }
   function nextDay(S) {
     if (S.mode !== 'summary') return;
@@ -616,7 +646,19 @@ var Sim = (function () {
     if (S.level < 2 && rl >= 2 && S.upgrades >= 1) { S.level = 2; log(S, '澡堂升级为"街坊浴室"!解锁女宾区、汗蒸房、剃头椅。', 'good'); }
     if (S.level < 3 && S.level >= 2 && rl >= 3 && S.served >= 2000) { S.level = 3; log(S, '澡堂升级为"老城洗浴中心"!', 'good'); }
     if (S.level < 4 && S.level >= 3 && rl >= 4 && S.lastInspect === 'A') { S.level = 4; log(S, '澡堂成为"城市老字号浴场"!', 'good'); }
-    // 师傅请假/熟客
+    // 师徒:手艺逐日成长,满 90 天出师
+    S.staff.forEach(function (s) {
+      if (s.share) s.mood = Math.max(s.mood, 75);
+      if (!s.appr || s.gone) return;
+      var age = S.day - s.born;
+      s.art = Math.min(3.5, 1 + age / 36);
+      if (age >= 90) {
+        var mt = staffById(S, s.mentor);
+        s.appr = false; s.art = Math.max(3, mt ? Math.min(4, mt.art - 1) : 3); s.base = 700; s.rate = 0.38; s.clients = 1; s.fee = 0;
+        S.appr = null; S.apprN++; if (mt) mt.mood = Math.min(100, mt.mood + 10);
+        log(S, s.name + ' 出师了!手艺 ' + s.art + ' 星,正式补位。', 'good');
+      }
+    });
     S.staff.forEach(function (s) { if (s.hired && !s.gone) s.mood = clamp(s.mood + (s.mood < 70 ? 1 : 0), 0, 100); });
     prepDay(S);
     if (S.rival.open && !S.rival.after && S.day >= S.rival.promoUntil) { S.rival.after = true; S.rival.factor = 0.96; log(S, '对面的促销结束了,但街上多了一家竞争对手。', ''); }
@@ -732,7 +774,7 @@ var Sim = (function () {
     if (chen.iron >= 50 && !chen.gone && !S.flags.sChen) { S.flags.sChen = 1; return { id: 'storyChen', d: {} }; }
     if (S.day >= 31 && !S.rival.open && !S.flags.rival) { S.flags.rival = 1; return { id: 'rival', d: {} }; }
     if (S.rival.open) {
-      var low = S.staff.filter(function (s) { return s.hired && !s.gone && s.mood < 40; });
+      var low = S.staff.filter(function (s) { return s.hired && !s.gone && !s.share && !s.appr && s.mood < 40; });
       low = low.filter(function (s) { return !(s.cd > S.day); });
       if (low.length && rnd(S) < 0.25) { low[0].cd = S.day + 30; return { id: 'poach', d: { sid: low[0].id } }; }
     }
@@ -777,7 +819,7 @@ var Sim = (function () {
 
   return {
     PH_NAME: PH_NAME, WD: WD, TEAS: TEAS, UPG: UPG, LV_NAME: LV_NAME, REP_LV: REP_LV, PRICE: PRICE, TIER: TIER, GROUPS: GROUPS,
-    newGame: newGame, startPhase: startPhase, step: step, closeDay: closeDay, nextDay: nextDay, act: act, set: set, setStaff: setStaff, setRegTea: setRegTea,
+    newGame: newGame, migrate: migrate, startPhase: startPhase, step: step, closeDay: closeDay, nextDay: nextDay, act: act, set: set, setStaff: setStaff, setRegTea: setRegTea,
     eventView: eventView, keepPlaying: keepPlaying, resolve: resolve, cal: cal, repLevel: repLevel, regs: regs, meanFor: meanFor, clock: clock, liability: liabilityTotal,
     onSave: function (f) { autosaveHook = f; }
   };

@@ -8,8 +8,46 @@
   var esc = function (s) { return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); };
 
   function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; } }
-  function load() { try { var r = localStorage.getItem(KEY); return r ? JSON.parse(r) : null; } catch (e) { return null; } }
+  function load() { try { var r = localStorage.getItem(KEY); return r ? Sim.migrate(JSON.parse(r)) : null; } catch (e) { return null; } }
   Sim.onSave(function () { save(); });
+
+  // ---------- 提示 / 引导 ----------
+  var toastT = 0, lastLogRef = null, lastToast = 0, tutFlag = {};
+  function toast(m, ok) {
+    var t = $('toast'); t.textContent = m; t.className = 'show ' + (ok ? 'good' : 'bad');
+    clearTimeout(toastT); toastT = setTimeout(function () { t.className = ''; }, 2600);
+  }
+  function note(m, ok) { if (!m) return; S.log.push({ d: S.day, m: m, c: ok ? 'good' : 'bad' }); toast(m, ok); Snd.play(ok ? 'good' : 'bad'); floatText(ok ? '✔' : '✘', 300 + Math.random() * 60, 190, ok ? '#bfe8c0' : '#ff9a8a'); }
+  var TUT = [
+    { t: '欢迎!老顾头今天要来,他喜欢 42℃。把「经营」页的水温滑块拖到 42℃。', el: '#o-slider', ok: function () { return S.target === 42; } },
+    { t: '好。点「熟客」页,看看老顾头还爱什么。', el: '[data-tab=regs]', ok: function () { return tab === 'regs'; } },
+    { t: '给老顾头备茶:下拉框选「茉莉花茶」。', el: '[data-reg=gu]', ok: function () { var g = S.regs[0]; return g.sel === g.tea; } },
+    { t: '回到「经营」页。', el: '[data-tab=ops]', ok: function () { return tab === 'ops'; } },
+    { t: '点「开始早市」。', el: '#b-go', ok: function () { return S.mode === 'run' || S.phase > 0 || S.day > 0; } },
+    { t: '客人会让池水变浑。浊度高了,点「过滤循环」(每时段 4 点行动点)。', el: '[data-act=filter]', ok: function () { return tutFlag.filter || S.phase > 0 || S.day > 0; } },
+    { t: '三个时段都跑完后,点「打烊结算」,看日结账。之后每天顶部 💡 有提示。', el: '#b-go', ok: function () { return S.mode === 'close' || S.mode === 'summary' || S.day > 0; } }
+  ];
+  function coach() {
+    var el = $('coach'), old = document.querySelector('.tutglow');
+    if (!S || typeof S.tut !== 'number' || S.tut >= TUT.length) {
+      if (S && typeof S.tut === 'number') { S.tut = 'done'; toast('新手引导完成,祝经营顺利!', true); }
+      el.classList.add('hide'); if (old) old.classList.remove('tutglow'); return;
+    }
+    while (S.tut < TUT.length && TUT[S.tut].ok()) { S.tut++; Snd.play('good'); }
+    if (S.tut >= TUT.length) return coach();
+    var st = TUT[S.tut], tg = document.querySelector(st.el);
+    el.classList.remove('hide');
+    var h = '🧭 引导 ' + (S.tut + 1) + '/' + TUT.length + ':' + st.t + ' <button data-tut="skip">跳过</button>';
+    if (el.getAttribute('data-h') !== h) { el.innerHTML = h; el.setAttribute('data-h', h); }
+    if (old && old !== tg) old.classList.remove('tutglow');
+    if (tg) tg.classList.add('tutglow');
+  }
+  function watchLog() {
+    var L = S.log, i = L.indexOf(lastLogRef), fresh = i < 0 ? [] : L.slice(i + 1);
+    lastLogRef = L[L.length - 1];
+    var b = fresh.filter(function (l) { return l.c === 'bad'; }), g = fresh.filter(function (l) { return l.c === 'good'; });
+    if ((b.length || g.length) && Date.now() - lastToast > 1500) { var m = (b[b.length - 1] || g[g.length - 1]); lastToast = Date.now(); toast(m.m, m.c === 'good'); if (m.c === 'bad' && /滑倒|事故/.test(m.m)) Snd.play('slip'); else Snd.play(m.c === 'good' ? 'coin' : 'bad'); }
+  }
 
   // ---------- 弹窗 ----------
   function modal(html, onbind) {
@@ -27,7 +65,7 @@
       '<button ' + (sv ? '' : 'class="primary"') + ' data-s="new">开始新游戏</button></div>', function (b) {
         b.onclick = function (e) {
           var k = e.target.getAttribute('data-s'); if (!k) return;
-          S = k === 'cont' ? sv : Sim.newGame(); if (k === 'new') save();
+          Snd.unlock(); S = k === 'cont' ? sv : Sim.newGame(); if (k === 'new') save();
           closeModal(); resetShown(); dirty = true; paused = true; refresh(true);
         };
       });
@@ -36,6 +74,7 @@
 
   function showEvent() {
     var v = Sim.eventView(S); if (!v) return;
+    Snd.play('alert');
     modal('<h3>' + esc(v.title) + '</h3><p>' + esc(v.text) + '</p><div class="choices">' +
       v.choices.map(function (c, i) { return '<button data-c="' + i + '">' + esc(c) + '</button>'; }).join('') + '</div>', function (b) {
         b.onclick = function (e) {
@@ -58,6 +97,7 @@
   }
 
   function showSummary() {
+    Snd.play('chime');
     var s = S.summary, c = Sim.cal(S);
     var rows = [['门票', s.ticket], ['搓澡/修脚/剃头/汗蒸', s.svc], ['茶水毛巾', s.tea], ['月卡确认收入', s.card]];
     var costs = [['能源', s.energy], ['师傅提成', s.comm], ['耗材水电', s.supply], ['维修/赔付/罚款/其他', s.other], ['固定日支出', s.fixed]];
@@ -134,7 +174,7 @@
   }
 
   // ---------- 熟客/师傅/账本/改造 ----------
-  function stars(n) { return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
+  function stars(n) { n = Math.floor(n); return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
   function bar(v, max) { return '<span class="mini"><i style="width:' + Math.max(0, Math.min(100, v / (max || 100) * 100)) + '%"></i></span>'; }
   function renderRegs() {
     var h = '<p class="muted">给熟客选对茶、水温调对、排上对力度的师傅,满意度 +15、铁杆值上涨;连续两次对不上会失落,铁杆跌破 0 就不来了。</p>';
@@ -151,7 +191,7 @@
     $('tab-regs').innerHTML = h;
   }
   function renderStaff() {
-    var h = '<p class="muted">每位师傅每时段最多服务 8+手艺×2 人。体力低会慢、请假;心情低会提要求或被对门挖走。</p>';
+    var h = '<p class="muted">每位师傅每时段最多服务 8+手艺×2 人。体力低会慢、请假;心情低会提要求或被对门挖走。手艺 4 星以上的老师傅可以收徒(学徒 90 天出师补位),或让他入股(分红 5% 净利,不再被挖,自带熟客更旺)。</p>';
     S.staff.forEach(function (s) {
       if (s.gone) { h += '<div class="card"><h4>' + s.name + ' <span class="pill r">已离开</span></h4></div>'; return; }
       var sk = { rub: '搓澡', foot: '修脚', hair: '剃头' }[s.skill] + (s.female ? '(女宾)' : '');
@@ -160,13 +200,14 @@
           '<button data-hire="' + s.id + '"' + ((s.id === 'song' && !S.fac.hair) || (s.female && !S.fac.female) ? ' disabled' : '') + '>招募(签约费 ¥' + s.fee + ')</button>' +
           (s.id === 'song' ? ' <span class="muted">需剃头椅,只做午后</span>' : s.female ? ' <span class="muted">需女宾区</span>' : '') + '</div>'; return;
       }
-      h += '<div class="card"><h4>' + s.name + ' <small class="muted">' + sk + ' ' + stars(s.art) + ' · ' + s.temper + (s.off ? ' · 请假中' : '') + '</small></h4>' +
+      h += '<div class="card"><h4>' + s.name + ' <small class="muted">' + sk + ' ' + stars(s.art) + ' · ' + s.temper + (s.off ? ' · 请假中' : '') + '</small>' + (s.appr ? ' <span class="pill">学徒 ' + Math.min(90, S.day - s.born) + '/90 天</span>' : '') + (s.share ? ' <span class="pill g">股东</span>' : '') + '</h4>' +
         '<div>体力 ' + Math.round(s.stamina) + bar(s.stamina) + ' 心情 ' + Math.round(s.mood) + bar(s.mood) + '</div>' +
         '<div class="muted">保底 ¥' + s.base + ' + 提成 ' + Math.round(s.rate * 100) + '% · 自带熟客 ' + s.clients + '</div><div>排班:' +
         [0, 1, 2].map(function (p) {
           var dis = s.only !== undefined && s.only !== p;
           return '<label><input type="checkbox" data-duty="' + s.id + ':' + p + '"' + (s.onDuty[p] && !dis ? ' checked' : '') + (dis ? ' disabled' : '') + '> ' + Sim.PH_NAME[p] + '</label> ';
         }).join('') + '</div>' +
+        (!s.appr && s.art >= 4 ? '<div>' + (S.appr || S.apprN >= 3 ? '' : '<button data-appr="' + s.id + '"' + (S.money < 300 || S.mode !== 'plan' ? ' disabled' : '') + '>收徒 <small>¥300 · 90 天出师</small></button> ') + (s.share ? '' : '<button data-share="' + s.id + '"' + (S.money < 5000 || S.day < 60 || S.mode !== 'plan' ? ' disabled' : '') + '>入股 <small>¥5,000 · 分红 5% 净利</small></button>') + '</div>' : '') +
         (s.skill === 'rub' ? '<div>力道:<select data-force="' + s.id + '">' + ['轻', '中', '重'].map(function (f) { return '<option' + (f === s.force ? ' selected' : '') + '>' + f + '</option>'; }).join('') + '</select></div>' : '') + '</div>';
     });
     h += '<div class="card"><h4>老孙 <small class="muted">锅炉兼保洁</small></h4><div class="muted">日薪 ¥60。偶尔请假,那天每个时段少 1 点行动点。</div></div>';
@@ -197,61 +238,133 @@
   }
 
   // ---------- 场景 ----------
-  var cv, ctx;
+  var cv, ctx, bgc = null, bgKey = '', floaters = [], lastInc = 0;
   function mix(a, b, t) { return [0, 1, 2].map(function (i) { return Math.round(a[i] + (b[i] - a[i]) * t); }); }
-  function draw(dt) {
-    var W = 640, H = 300, c = ctx;
-    c.fillStyle = '#F3EFE6'; c.fillRect(0, 0, W, 175);
-    c.strokeStyle = '#e1dacb'; c.lineWidth = 1;
-    for (var x = 0; x < W; x += 30) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, 175); c.stroke(); }
-    for (var y = 0; y < 175; y += 30) { c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); }
-    c.fillStyle = '#5b8a67'; c.fillRect(0, 105, W, 70); // 绿墙裙
-    c.fillStyle = '#c9bfa9'; c.fillRect(0, 175, W, 125);
-    c.strokeStyle = '#b8ad98'; for (x = 0; x < W; x += 40) { c.beginPath(); c.moveTo(x, 175); c.lineTo(x - 30, 300); c.stroke(); }
-    c.fillStyle = '#fff7'; c.font = '12px sans-serif';
-    // 更衣/手牌
-    c.fillStyle = '#8a6b4a'; c.fillRect(8, 40, 100, 62); c.fillStyle = '#f3efe6'; c.font = '12px sans-serif'; c.fillText('手牌墙 ' + S.cust.length + '/' + S.fac.lockers, 14, 58);
-    for (var i = 0; i < S.cust.length && i < 60; i++) { c.fillStyle = S.cust[i].reg ? '#e8b64a' : '#d9d2c0'; c.fillRect(14 + (i % 15) * 6, 66 + Math.floor(i / 15) * 8, 5, 6); }
+  function rr(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+  function floatText(txt, x, y, col) { if (floaters.length < 14) floaters.push({ t: txt, x: x, y: y, a: 1, col: col || '#ffe08a' }); }
+  var SKY = [[255, 236, 190], [190, 225, 245], [40, 52, 96]];
+  function drawBg() {
+    var key = [S.phase, S.fac.showers, S.fac.beds, S.fac.chairs, S.fac.steam, S.fac.jacuzzi, S.fac.canteen, S.fac.female, S.fac.mat, S.boiler.type].join();
+    if (bgc && key === bgKey) return; bgKey = key;
+    bgc = bgc || document.createElement('canvas'); bgc.width = 640; bgc.height = 300;
+    var c = bgc.getContext('2d'), W = 640, x, y, i;
+    var g = c.createLinearGradient(0, 0, 0, 175); g.addColorStop(0, '#f8f3e6'); g.addColorStop(1, '#ebe3d0'); c.fillStyle = g; c.fillRect(0, 0, W, 175);
+    c.strokeStyle = '#ddd5c2'; c.lineWidth = 1;
+    for (x = 0; x < W; x += 24) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, 105); c.stroke(); }
+    for (y = 0; y < 105; y += 24) { c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); }
+    c.fillStyle = '#5b3a24'; c.fillRect(0, 0, W, 12); c.fillStyle = '#7a5334'; for (x = 40; x < W; x += 120) c.fillRect(x, 0, 10, 12);
+    // 绿墙裙(瓷砖)
+    c.fillStyle = '#4f7a5c'; c.fillRect(0, 105, W, 70);
+    c.strokeStyle = '#3f664c'; for (x = 0; x < W; x += 20) { c.beginPath(); c.moveTo(x, 105); c.lineTo(x, 175); c.stroke(); } for (y = 105; y < 175; y += 17) { c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); }
+    c.fillStyle = '#e8dfc8'; c.fillRect(0, 102, W, 4);
+    // 窗(随时段变色)
+    for (i = 0; i < 2; i++) {
+      var wx = 335 + i * 62; c.fillStyle = '#c9b48a'; rr(c, wx - 3, 17, 52, 70, 22); c.fill();
+      var sky = SKY[S.phase], gg = c.createLinearGradient(0, 20, 0, 85); gg.addColorStop(0, 'rgb(' + sky + ')'); gg.addColorStop(1, 'rgb(' + mix(sky, [255, 255, 255], 0.5) + ')');
+      c.fillStyle = gg; rr(c, wx, 20, 46, 64, 20); c.fill();
+      c.strokeStyle = '#c9b48a'; c.lineWidth = 2; c.beginPath(); c.moveTo(wx + 23, 20); c.lineTo(wx + 23, 84); c.moveTo(wx, 52); c.lineTo(wx + 46, 52); c.stroke();
+      if (S.phase === 2) { c.fillStyle = '#fff6c8'; c.beginPath(); c.arc(wx + 14, 38, 5, 0, 6.3); c.fill(); }
+    }
+    // 招牌
+    c.fillStyle = '#7a2e22'; rr(c, 492, 16, 124, 36, 6); c.fill(); c.strokeStyle = '#e8b64a'; c.lineWidth = 2; rr(c, 495, 19, 118, 30, 4); c.stroke();
+    c.fillStyle = '#ffe9a8'; c.font = 'bold 20px "Songti SC","STSong",serif'; c.fillText('老街澡堂', 512, 42);
+    c.fillStyle = '#6b5030'; c.fillRect(520, 0, 2, 16); c.fillRect(586, 0, 2, 16);
+    // 锅炉间
+    c.fillStyle = '#5e5a55'; rr(c, 560, 62, 68, 38, 4); c.fill(); c.fillStyle = '#3d3a37'; c.fillRect(566, 68, 22, 26);
+    c.fillStyle = '#d8d0c0'; c.font = '10px sans-serif'; c.fillText(S.boiler.type === 'coal' ? '煤炉' : '燃气炉', 594, 84);
+    // 地面
+    c.fillStyle = '#cdc3ad'; c.fillRect(0, 175, W, 125);
+    for (y = 175; y < 300; y += 25) for (x = ((y / 25) % 2) * 25 - 25; x < W; x += 50) { c.fillStyle = 'rgba(255,255,255,.18)'; c.fillRect(x, y, 25, 25); }
+    c.strokeStyle = '#b8ad98'; c.lineWidth = 1; for (y = 175; y < 300; y += 25) { c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); }
     // 淋浴
-    for (i = 0; i < S.fac.showers; i++) { c.fillStyle = '#9aa7a8'; c.fillRect(120 + i * 22, 30, 14, 5); c.fillStyle = '#9CC5C0'; c.fillRect(126 + i * 22, 36, 2, 36); }
-    c.fillStyle = '#fff'; c.fillText('淋浴', 120, 90);
-    // 池
-    var t = Math.min(1, S.turb / 100), wc = mix([74, 139, 155], [150, 130, 90], t);
-    c.fillStyle = '#efe9da'; c.fillRect(190, 118, 260, 128);
-    c.fillStyle = 'rgb(' + wc + ')'; c.fillRect(198, 126, 244, 112);
-    c.strokeStyle = '#fff5'; c.lineWidth = 1.5;
-    var ph = (Date.now() / 600) % 6.28;
-    for (i = 0; i < 4; i++) { c.beginPath(); for (x = 198; x <= 442; x += 8) { var yy = 140 + i * 25 + Math.sin(x / 18 + ph + i) * 2; if (x === 198) c.moveTo(x, yy); else c.lineTo(x, yy); } c.stroke(); }
-    c.fillStyle = '#fff'; c.font = 'bold 13px sans-serif'; c.fillText(((S.shown !== undefined && S.mode === 'run') ? S.shown : S.temp).toFixed(1) + '℃', 204, 142);
-    // 搓澡区
-    c.fillStyle = '#fff'; c.font = '12px sans-serif'; c.fillText('搓澡床 ' + S.fac.beds, 470, 118);
-    for (i = 0; i < S.fac.beds; i++) { c.fillStyle = '#e8dcc2'; c.fillRect(470 + i * 38, 125, 32, 14); c.fillStyle = '#b65a45'; c.fillRect(470 + i * 38, 139, 4, 10); c.fillRect(498 + i * 38, 139, 4, 10); }
-    var qn = S.q.rub.length + S.q.rubF.length;
-    for (i = 0; i < qn && i < 12; i++) { c.fillStyle = '#f5d9a8'; c.beginPath(); c.arc(474 + i * 11, 168, 4, 0, 6.3); c.fill(); }
-    if (qn) { c.fillStyle = '#fff'; c.fillText('排队 ' + qn, 470, 190); }
+    for (i = 0; i < S.fac.showers; i++) { c.fillStyle = '#a9b4b5'; c.fillRect(120 + i * 22, 30, 14, 5); c.fillRect(126 + i * 22, 34, 2, 4); c.fillStyle = '#9CC5C0'; c.fillRect(126 + i * 22, 38, 2, 34); }
+    c.fillStyle = '#4a4538'; c.font = '12px sans-serif'; c.fillText('淋浴 ' + S.fac.showers, 120, 92);
+    // 手牌墙框
+    c.fillStyle = '#8a6b4a'; rr(c, 8, 38, 104, 66, 4); c.fill();
+    // 搓澡床
+    c.fillStyle = '#4a4538'; c.fillText('搓澡床 ' + S.fac.beds, 470, 118);
+    for (i = 0; i < S.fac.beds; i++) { c.fillStyle = '#e8dcc2'; rr(c, 470 + i * 38, 125, 32, 14, 3); c.fill(); c.fillStyle = '#8a5a3a'; c.fillRect(472 + i * 38, 139, 4, 10); c.fillRect(498 + i * 38, 139, 4, 10); }
     // 休息厅
-    c.fillStyle = '#fff'; c.fillText('休息厅 躺椅 ' + S.fac.chairs, 470, 212);
-    for (i = 0; i < S.fac.chairs; i++) { c.fillStyle = '#9b7a52'; c.fillRect(470 + (i % 8) * 20, 220 + Math.floor(i / 8) * 14, 16, 8); }
-    // 师傅
-    S.staff.forEach(function (s, k) { if (s.hired && !s.gone && !s.off && s.onDuty[S.phase]) { c.fillStyle = '#b65a45'; c.beginPath(); c.arc(460 + k * 0, 0, 0, 0, 1); } });
-    var sx = 20, on = S.staff.filter(function (s) { return s.hired && !s.gone && !s.off && s.onDuty[S.phase] && (s.only === undefined || s.only === S.phase); });
-    on.forEach(function (s) { c.fillStyle = '#b65a45'; c.fillRect(sx, 255, 16, 22); c.beginPath(); c.arc(sx + 8, 250, 7, 0, 6.3); c.fillStyle = '#e8c9a0'; c.fill(); c.fillStyle = '#fff'; c.font = '11px sans-serif'; c.fillText(s.name, sx - 2, 292); sx += 48; });
-    // 顾客
+    c.fillStyle = '#4a4538'; c.fillText('休息厅 躺椅 ' + S.fac.chairs, 470, 212);
+    for (i = 0; i < S.fac.chairs; i++) { c.fillStyle = '#9b7a52'; rr(c, 470 + (i % 8) * 20, 220 + Math.floor(i / 8) * 14, 16, 8, 2); c.fill(); }
+    // 设施图标
+    if (S.fac.steam) { c.fillStyle = '#b08a5c'; rr(c, 600, 150, 34, 50, 3); c.fill(); c.fillStyle = '#fff'; c.font = '11px sans-serif'; c.fillText('汗蒸', 604, 180); }
+    if (S.fac.jacuzzi) { c.fillStyle = '#efe9da'; c.beginPath(); c.ellipse(300, 276, 40, 15, 0, 0, 6.3); c.fill(); c.fillStyle = '#6fb0c0'; c.beginPath(); c.ellipse(300, 276, 34, 11, 0, 0, 6.3); c.fill(); }
+    if (S.fac.canteen) { c.fillStyle = '#8a5a3a'; rr(c, 362, 262, 88, 26, 3); c.fill(); c.fillStyle = '#f3efe6'; c.font = '11px sans-serif'; c.fillText('小食堂', 390, 280); }
+    if (S.fac.female) { c.fillStyle = '#c96a7a'; c.fillRect(120, 108, 60, 5); c.fillStyle = '#f3efe6'; c.font = '11px sans-serif'; c.fillText('女宾', 138, 126); }
+    if (S.fac.mat) { c.fillStyle = '#3f5a4a'; c.fillRect(130, 180, 50, 8); }
+  }
+  function person(c, x, y, col, scale, hair, under) {
+    var s = scale || 1;
+    if (!under) { c.fillStyle = col; rr(c, x - 5 * s, y + 3 * s, 10 * s, 12 * s, 3 * s); c.fill(); }
+    c.fillStyle = '#efcfa6'; c.beginPath(); c.arc(x, y, 5 * s, 0, 6.3); c.fill();
+    c.fillStyle = hair || '#3a3028'; c.beginPath(); c.arc(x, y - 1.5 * s, 5 * s, Math.PI, 0); c.fill();
+  }
+  function draw(dt) {
+    var W = 640, H = 300, c = ctx, i, x, now = Date.now();
+    drawBg(); c.drawImage(bgc, 0, 0);
+    // 手牌
+    c.fillStyle = '#f3efe6'; c.font = '12px sans-serif'; c.fillText('手牌墙 ' + S.cust.length + '/' + S.fac.lockers, 14, 54);
+    for (i = 0; i < S.fac.lockers && i < 60; i++) { c.fillStyle = i < S.cust.length ? (S.cust[i].reg ? '#e8b64a' : '#c9c1ad') : '#6a5238'; c.fillRect(14 + (i % 15) * 6, 62 + Math.floor(i / 15) * 9, 5, 7); }
+    // 锅炉火
+    var fy = S.boiler.faulty ? 0 : (S.mode === 'run' ? 1 : 0.4), fl = 0.6 + Math.sin(now / 90) * 0.2 + Math.random() * 0.2;
+    c.fillStyle = 'rgba(255,' + Math.round(120 + 80 * fl) + ',40,' + (0.85 * fy).toFixed(2) + ')'; c.fillRect(569, 80 + (1 - fl) * 8, 16, 12 * fl + 2);
+    // 池
+    var t = Math.min(1, S.turb / 100), wc = mix([74, 150, 170], [150, 130, 90], t), wc2 = mix([60, 120, 140], [120, 105, 70], t);
+    c.fillStyle = '#efe9da'; rr(c, 188, 116, 264, 132, 12); c.fill(); c.strokeStyle = '#cfc6b0'; c.lineWidth = 2; rr(c, 188, 116, 264, 132, 12); c.stroke();
+    var wg = c.createLinearGradient(0, 126, 0, 238); wg.addColorStop(0, 'rgb(' + wc + ')'); wg.addColorStop(1, 'rgb(' + wc2 + ')');
+    c.fillStyle = wg; rr(c, 197, 125, 246, 114, 8); c.fill();
+    c.save(); rr(c, 197, 125, 246, 114, 8); c.clip();
+    var ph = (now / 700) % 6.28; c.strokeStyle = 'rgba(255,255,255,.28)'; c.lineWidth = 1.5;
+    for (i = 0; i < 5; i++) { c.beginPath(); for (x = 197; x <= 443; x += 8) { var yy = 138 + i * 22 + Math.sin(x / 18 + ph + i) * 2.5; if (x === 197) c.moveTo(x, yy); else c.lineTo(x, yy); } c.stroke(); }
+    // 池中顾客(只露头肩)
     S.cust.forEach(function (cu) {
       var p = pos.get(cu);
-      if (!p) { p = { x: 210 + Math.random() * 215, y: 148 + Math.random() * 80, ph: Math.random() * 6 }; pos.set(cu, p); }
-      var by = Math.sin(Date.now() / 500 + p.ph) * 1.5;
-      var col = cu.reg ? '#e8b64a' : { elder: '#f1e4c3', office: '#c8d8e8', labor: '#e8b9a0', family: '#f2c3d0', young: '#c9e8c8' }[cu.g];
-      c.fillStyle = col; c.beginPath(); c.arc(p.x, p.y + by, 6, 0, 6.3); c.fill(); c.strokeStyle = '#0003'; c.lineWidth = 1; c.stroke();
-      if (cu.reg) { c.fillStyle = '#5a3d10'; c.font = '10px sans-serif'; c.fillText(cu.name.charAt(0), p.x - 4, p.y + by + 3.5); }
+      if (!p) { p = { x: 215 + Math.random() * 210, y: 145 + Math.random() * 80, ph: Math.random() * 6, tx: 0, ty: 0 }; p.tx = p.x; p.ty = p.y; pos.set(cu, p); }
+      if (Math.random() < 0.01) { p.tx = 215 + Math.random() * 210; p.ty = 145 + Math.random() * 80; }
+      p.x += (p.tx - p.x) * 0.01; p.y += (p.ty - p.y) * 0.01;
+      var by = Math.sin(now / 500 + p.ph) * 1.5, col = cu.reg ? '#e8b64a' : { elder: '#f1e4c3', office: '#c8d8e8', labor: '#e8b9a0', family: '#f2c3d0', young: '#c9e8c8' }[cu.g];
+      var hot = Math.abs((S.shown || S.temp) - cu.pref) > 3;
+      person(c, p.x, p.y + by, col, 1.25, cu.g === 'elder' ? '#d8d4cc' : cu.reg ? '#2a2018' : '#3a3028', true);
+      if (hot) { c.fillStyle = 'rgba(224,99,75,.5)'; c.beginPath(); c.arc(p.x - 3, p.y + by + 1, 2.5, 0, 6.3); c.fill(); }
+      c.fillStyle = 'rgba(255,255,255,.35)'; c.fillRect(p.x - 8, p.y + by + 5, 16, 2);
+      var inq = (cu.want.rub && !cu.done.rub) || (cu.want.foot && !cu.done.foot) || (cu.want.hair && !cu.done.hair);
+      if (cu.reg) { c.fillStyle = '#fff'; c.font = 'bold 10px sans-serif'; c.fillText(cu.name.charAt(0), p.x - 4, p.y + by - 9); }
+      if (inq && cu.wait > 1) { c.fillStyle = 'rgba(255,255,255,.9)'; c.beginPath(); c.arc(p.x + 9, p.y + by - 9, 5, 0, 6.3); c.fill(); c.fillStyle = '#b0412e'; c.font = '9px sans-serif'; c.fillText('…', p.x + 5, p.y + by - 7); }
     });
+    c.restore();
+    c.fillStyle = '#fff'; c.font = 'bold 13px sans-serif'; c.shadowColor = 'rgba(0,0,0,.4)'; c.shadowBlur = 3; c.fillText(((S.shown !== undefined && S.mode === 'run') ? S.shown : S.temp).toFixed(1) + '℃', 204, 142); c.shadowBlur = 0;
+    // 师傅:搓澡师傅站在床边,其余在底部一排
+    var on = S.staff.filter(function (s) { return s.hired && !s.gone && !s.off && s.onDuty[S.phase] && (s.only === undefined || s.only === S.phase); }), sx = 20, bi = 0;
+    var busy = S.mode === 'run';
+    on.forEach(function (s) {
+      var bob = busy ? Math.sin(now / 160 + s.name.length) * 1.5 : 0;
+      if (s.skill === 'rub' && bi < S.fac.beds) { person(c, 487 + bi * 38, 108 + bob, s.appr ? '#d98a3a' : '#b65a45', 1.2); bi++; }
+      else { person(c, sx + 8, 254 + bob, s.appr ? '#d98a3a' : '#b65a45', 1.4); c.fillStyle = '#4a4538'; c.font = '11px sans-serif'; c.fillText(s.name, sx - 4, 290); sx += 48; }
+    });
+    // 排队
+    var qn = S.q.rub.length + S.q.rubF.length;
+    for (i = 0; i < qn && i < 10; i++) person(c, 474 + i * 12, 168 + Math.sin(now / 400 + i) * 1, '#f5d9a8', 1, null, false);
+    if (qn) { c.fillStyle = '#b0412e'; c.font = 'bold 12px sans-serif'; c.fillText('排队 ' + qn, 470, 192); }
     // 蒸汽
     if (Math.random() < Math.min(1, 0.25 + (S.temp - 36) * 0.05)) steam.push({ x: 200 + Math.random() * 240, y: 130, vy: 0.3 + Math.random() * 0.5, a: 0.5, r: 6 + Math.random() * 8 });
     steam = steam.filter(function (p) { p.y -= p.vy * dt * 0.06; p.r += dt * 0.004; p.a -= dt * 0.0003; return p.a > 0 && p.y > -10; });
-    steam.forEach(function (p) { c.fillStyle = 'rgba(200,225,222,' + (p.a * 0.5).toFixed(2) + ')'; c.beginPath(); c.arc(p.x, p.y, p.r, 0, 6.3); c.fill(); });
-    // 夜色
-    if (S.phase === 2) { c.fillStyle = 'rgba(40,30,10,0.18)'; c.fillRect(0, 0, W, H); }
-    if (S.closed || S.day < S.closedUntil) { c.fillStyle = 'rgba(0,0,0,.45)'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff'; c.font = 'bold 26px sans-serif'; c.fillText('暂停营业', 260, 150); }
+    steam.forEach(function (p) { c.fillStyle = 'rgba(235,245,243,' + (p.a * 0.55).toFixed(2) + ')'; c.beginPath(); c.arc(p.x, p.y, p.r, 0, 6.3); c.fill(); });
+    // 灯光与时段
+    var lamps = [150, 320, 520];
+    if (S.phase === 2) { c.fillStyle = 'rgba(30,24,60,0.28)'; c.fillRect(0, 0, W, H); }
+    else if (S.phase === 0) { c.fillStyle = 'rgba(255,230,180,0.06)'; c.fillRect(0, 0, W, H); }
+    lamps.forEach(function (lx) {
+      c.fillStyle = '#3a3028'; c.fillRect(lx - 1, 12, 2, 8); c.fillStyle = '#ffd98a'; c.beginPath(); c.arc(lx, 24, 5, 0, 6.3); c.fill();
+      var rg = c.createRadialGradient(lx, 24, 2, lx, 24, S.phase === 2 ? 110 : 60); rg.addColorStop(0, 'rgba(255,220,140,' + (S.phase === 2 ? 0.5 : 0.18) + ')'); rg.addColorStop(1, 'rgba(255,220,140,0)');
+      c.fillStyle = rg; c.fillRect(lx - 120, 0, 240, 180);
+    });
+    // 浮动提示
+    floaters = floaters.filter(function (f) { f.y -= dt * 0.03; f.a -= dt * 0.0009; return f.a > 0; });
+    floaters.forEach(function (f) { c.globalAlpha = Math.max(0, f.a); c.fillStyle = f.col; c.font = 'bold 14px sans-serif'; c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 3; c.fillText(f.t, f.x, f.y); c.shadowBlur = 0; c.globalAlpha = 1; });
+    // 阶段名
+    c.fillStyle = 'rgba(0,0,0,.35)'; rr(c, 8, 8, 96, 22, 6); c.fill(); c.fillStyle = '#fff'; c.font = 'bold 12px sans-serif'; c.fillText(['🌅 早市', '☀️ 午后', '🌙 晚市'][S.phase], 16, 24);
+    if (S.closed || S.day < S.closedUntil) { c.fillStyle = 'rgba(0,0,0,.5)'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff'; c.font = 'bold 26px sans-serif'; c.fillText('暂停营业', 260, 150); }
   }
 
   // ---------- 主循环 ----------
@@ -274,6 +387,12 @@
         else if (S.mode === 'close') { /* 点击按钮后弹出 */ }
         else if (S.mode === 'summary') showSummary();
       }
+      var inc = S.led.ticket + S.led.svc + S.led.tea;
+      if (inc < lastInc) lastInc = inc;
+      if (S.mode === 'run' && inc - lastInc >= 40) { floatText('+¥' + Math.round(inc - lastInc), 215 + Math.random() * 200, 170, '#ffe08a'); if (Math.random() < 0.5) Snd.play('coin'); }
+      lastInc = inc;
+      Snd.ambient(S.mode === 'run' && !paused);
+      watchLog(); coach();
       hud();
       if (ts - lastSlow > 700) { lastSlow = ts; if (tab === 'ledger' || dirty) { renderTab(); dirty = false; } }
       draw(dt);
@@ -284,20 +403,26 @@
   // ---------- 事件绑定 ----------
   document.addEventListener('click', function (e) {
     var t = e.target.closest ? e.target.closest('button') : null; if (!t || !S || isModal()) return;
+    Snd.unlock(); if (t.id !== 'b-snd') Snd.play('click');
+    if (t.getAttribute('data-tut') === 'skip') { S.tut = 'done'; coach(); return; }
+    if (t.id === 'b-snd') { t.textContent = Snd.toggle() ? '🔊' : '🔇'; return; }
     var a = t.getAttribute('data-act');
     if (t.id === 'b-go') {
-      if (S.mode === 'plan') { Sim.startPhase(S); if (S.mode === 'run') { paused = false; speed = speed || 1; if (speed === 0) speed = 1; } dirty = true; }
+      if (S.mode === 'plan') { Sim.startPhase(S); if (S.mode === 'run') { Snd.play('bell'); paused = false; speed = speed || 1; if (speed === 0) speed = 1; } dirty = true; }
       else if (S.mode === 'close') showClose();
       return;
     }
     if (t.hasAttribute('data-spd')) { var v = +t.getAttribute('data-spd'); if (v === 0) paused = true; else { paused = false; speed = v; } return; }
     if (t.getAttribute('data-tab')) { tab = t.getAttribute('data-tab'); [].forEach.call(document.querySelectorAll('#tabs button'), function (b) { b.className = b === t ? 'on' : ''; }); [].forEach.call(document.querySelectorAll('.tab'), function (d) { d.classList.add('hide'); }); $('tab-' + tab).classList.remove('hide'); dirty = true; refresh(true); return; }
-    if (a) { var r = Sim.act(S, a); if (r.msg) { S.log.push({ d: S.day, m: r.msg, c: r.ok ? 'good' : 'bad' }); } dirty = true; return; }
-    var hid = t.getAttribute('data-hire'); if (hid) { var r2 = Sim.act(S, 'hire', hid); S.log.push({ d: S.day, m: r2.msg, c: r2.ok ? 'good' : 'bad' }); dirty = true; return; }
-    var up = t.getAttribute('data-upg'); if (up) { var r3 = Sim.act(S, up === 'mat+' ? 'mat+' : 'upgrade', up); S.log.push({ d: S.day, m: r3.msg, c: r3.ok ? 'good' : 'bad' }); dirty = true; return; }
+    if (a) { var r = Sim.act(S, a); if (a === 'filter' && r.ok) tutFlag.filter = true; if (r.ok && (a === 'filter' || a === 'water')) Snd.play('splash'); if (r.msg) note(r.msg, r.ok); dirty = true; return; }
+    var hid = t.getAttribute('data-hire'); if (hid) { var r2 = Sim.act(S, 'hire', hid); note(r2.msg, r2.ok); dirty = true; return; }
+    var ap = t.getAttribute('data-appr'); if (ap) { var r4 = Sim.act(S, 'apprentice', ap); note(r4.msg, r4.ok); dirty = true; return; }
+    var shr = t.getAttribute('data-share'); if (shr) { var r5 = Sim.act(S, 'share', shr); note(r5.msg, r5.ok); dirty = true; return; }
+    var up = t.getAttribute('data-upg'); if (up) { var r3 = Sim.act(S, up === 'mat+' ? 'mat+' : 'upgrade', up); note(r3.msg, r3.ok); dirty = true; return; }
     var sy = t.getAttribute('data-sys');
-    if (sy === 'save') { S.log.push({ d: S.day, m: save() ? '已存档' : '存档失败', c: 'good' }); }
-    else if (sy === 'load') { var L = load(); if (L) { S = L; resetShown(); paused = true; dirty = true; S.log.push({ d: S.day, m: '已读取存档', c: 'good' }); } }
+    if (sy === 'save') { note(save() ? '已存档' : '存档失败', true); }
+    else if (sy === 'tut') { S.tut = 0; tutFlag = {}; toast('引导已重置', true); }
+    else if (sy === 'load') { var L = load(); if (L) { S = L; resetShown(); paused = true; dirty = true; lastLogRef = null; note('已读取存档', true); } }
     else if (sy === 'export') { var tx = JSON.stringify(S); modal('<h3>存档文本</h3><textarea style="width:100%;height:160px" readonly>' + esc(tx) + '</textarea><div class="choices"><button data-x="1">关闭</button></div>', function (b) { b.onclick = function (ev) { if (ev.target.getAttribute('data-x')) closeModal(); }; }); }
     else if (sy === 'new') { modal('<h3>重新开始?</h3><p>当前进度会被覆盖。</p><div class="choices"><button class="primary" data-y="1">确定重新开始</button><button data-y="0">取消</button></div>', function (b) { b.onclick = function (ev) { var y = ev.target.getAttribute('data-y'); if (y === null) return; if (y === '1') { S = Sim.newGame(); save(); resetShown(); paused = true; dirty = true; } closeModal(); }; }); }
   });

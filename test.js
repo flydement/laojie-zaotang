@@ -16,6 +16,7 @@ while (S.day < days && guard++ < 200000) {
       if (S.money > 30000) for (const u of Sim.UPG) if (S.level >= u.lv && u.ok(S) && S.money > u.cost + 15000 && u.id !== 'brand') Sim.act(S, 'upgrade', u.id);
       for (const id of ['ji']) if (S.money > 5000) Sim.act(S, 'hire', id);
       Sim.act(S, 'hire', 'liuj'); Sim.act(S, 'hire', 'song');
+      if (S.day > 5) Sim.act(S, 'apprentice', 'zheng'); if (S.day >= 60 && S.money > 20000) Sim.act(S, 'share', 'zheng');
       if (S.phase === 0) Sim.act(S, 'mat');
       if (Sim.cal(S).wd === 0) Sim.act(S, 'maint');
       if (S.money < 3000) Sim.act(S, 'loan');

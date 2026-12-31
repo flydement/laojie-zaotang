@@ -23,13 +23,14 @@
   <main>
     <section id="left">
       <canvas id="scene" width="640" height="300"></canvas>
+      <div id="coach" class="hide"></div>
       <div id="hint"></div>
       <div id="ctrl">
         <button id="b-go" class="primary">开始</button>
         <span id="speedbox">
           <button data-spd="0">⏸</button><button data-spd="1">1×</button><button data-spd="2">2×</button><button data-spd="4">4×</button>
         </span>
-        <span id="h-info"></span>
+        <button id="b-snd" title="音效开关">🔊</button><span id="h-info"></span>
       </div>
       <div id="log"></div>
     </section>
@@ -67,7 +68,7 @@
       <div id="tab-sys" class="tab hide">
         <div class="grid2">
           <button data-sys="save">手动存档</button><button data-sys="load">读取存档</button>
-          <button data-sys="export">导出存档文本</button><button data-sys="new">重新开始</button>
+          <button data-sys="export">导出存档文本</button><button data-sys="tut">重看新手引导</button><button data-sys="new">重新开始</button>
         </div>
         <p class="muted">存档保存在本机浏览器(localStorage),每个时段结束与日结时自动存档。</p>
         <p class="muted">玩法:控水温与浊度、记熟客偏好(温度/茶/搓澡力度)、排师傅班次、攒钱改造。卫生安全数值仅供游戏娱乐,不构成现实经营或健康建议。</p>
@@ -75,8 +76,10 @@
     </section>
   </main>
 </div>
+<div id="toast"></div>
 <div id="modal" class="hide"><div id="mbox"></div></div>
 <script src="sim.js"></script>
+<script src="audio.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>
